@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "AI Focus",
+  "version": "0.1.0",
+  "description": "Local-first focus guard. Declare an intent, and stay on task. Ambiguous cases can optionally escalate to your own AI provider.",
+  "permissions": ["tabs", "storage", "webNavigation", "scripting", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background/serviceWorker.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "ui/popup/popup.html",
+    "default_title": "AI Focus"
+  },
+  "options_page": "ui/options/options.html",
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/pageExtractor.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["ui/blockPage/block.html"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

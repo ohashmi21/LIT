@@ -1,0 +1,21 @@
+{
+  "name": "ai-focus-extension",
+  "version": "0.1.0",
+  "description": "Privacy-preserving Chrome MV3 extension that keeps you on task using local-first classification with optional AI escalation.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.2.2",
+    "@types/node": "^26.1.0",
+    "esbuild": "^0.28.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.9"
+  }
+}

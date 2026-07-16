@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Stay focused</title>
+    <link rel="stylesheet" href="block.css" />
+  </head>
+  <body>
+    <main class="card">
+      <div class="icon" id="icon">&#9210;</div>
+      <h1 id="heading">Off track?</h1>
+      <p class="reason" id="reason"></p>
+
+      <div class="meta">
+        <div class="meta-row">
+          <span class="meta-label">Your focus</span>
+          <span class="meta-value" id="intent"></span>
+        </div>
+        <div class="meta-row">
+          <span class="meta-label">This page</span>
+          <span class="meta-value" id="page"></span>
+        </div>
+      </div>
+
+      <span id="source-badge" class="source-badge">decided locally</span>
+
+      <div class="actions">
+        <button id="return-btn" class="btn btn-primary">
+          Back to my last productive tab
+        </button>
+        <button id="continue-btn" class="btn btn-soft" hidden>
+          Continue anyway
+        </button>
+        <button id="edit-goal-btn" class="btn btn-outline" hidden>
+          Edit my goal
+        </button>
+        <button id="stop-btn" class="btn btn-ghost">Stop focus session</button>
+      </div>
+
+      <div id="edit-goal-form" class="edit-goal" hidden>
+        <p class="appeal-hint">
+          Update what you want to focus on. We'll re-check this page against the
+          new goal and keep your timer running.
+        </p>
+        <input
+          id="edit-goal-input"
+          class="appeal-input"
+          type="text"
+          maxlength="200"
+          placeholder="e.g. study Amazon SQS message queues"
+        />
+        <button id="edit-goal-save" class="btn btn-primary">
+          Save goal &amp; reload
+        </button>
+        <p id="edit-goal-result" class="appeal-result" hidden></p>
+      </div>
+
+      <details class="appeal" id="appeal-section">
+        <summary>This is related</summary>
+        <p class="appeal-hint">
+          Why does this help your current goal? Mention how it connects (using a
+          word from your goal). We'll re-evaluate and, if it fits, allow the
+          related topic for the rest of this session.
+        </p>
+        <textarea
+          id="appeal-reason"
+          class="appeal-input"
+          rows="3"
+          maxlength="300"
+          placeholder="e.g. PyTorch is a library of Python, which is my goal."
+        ></textarea>
+        <button id="appeal-btn" class="btn btn-outline">Submit</button>
+        <p id="appeal-result" class="appeal-result" hidden></p>
+      </details>
+    </main>
+
+    <script type="module" src="block.js"></script>
+  </body>
+</html>

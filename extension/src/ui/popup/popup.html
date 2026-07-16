@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI Focus</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <h1 class="brand">AI Focus</h1>
+      <span id="mode-badge" class="badge" title="Decision mode">local-only</span>
+    </header>
+
+    <main class="content">
+      <!-- Idle: start a session -->
+      <section id="idle-view" class="view" hidden>
+        <label class="field">
+          <span class="label">What are you focusing on?</span>
+          <input
+            id="intent-input"
+            type="text"
+            class="input"
+            placeholder="e.g. Learn SQL joins"
+            maxlength="200"
+            autocomplete="off"
+          />
+        </label>
+
+        <label class="field">
+          <span class="label">For how long?</span>
+          <select id="duration-select" class="input">
+            <option value="15">15 minutes</option>
+            <option value="25" selected>25 minutes</option>
+            <option value="45">45 minutes</option>
+            <option value="60">60 minutes</option>
+            <option value="90">90 minutes</option>
+          </select>
+        </label>
+
+        <button id="start-btn" class="btn btn-primary">Start focusing</button>
+        <p id="idle-error" class="error" hidden></p>
+      </section>
+
+      <!-- Active: show current session -->
+      <section id="active-view" class="view" hidden>
+        <p class="active-label">Focusing on</p>
+        <p id="active-intent" class="active-intent"></p>
+        <div class="timer" id="timer">--:--</div>
+        <button id="stop-btn" class="btn btn-danger">Stop focusing</button>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <button id="settings-link" class="link">AI &amp; privacy settings</button>
+    </footer>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

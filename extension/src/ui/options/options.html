@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI Focus - Settings</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>AI Focus settings</h1>
+      <p class="lede">
+        AI Focus makes almost every decision locally on your device. You can
+        optionally let it ask your own AI provider about ambiguous pages. Your
+        API key stays in this browser and is only used for direct calls to the
+        provider you choose.
+      </p>
+
+      <section class="card">
+        <div class="toggle-row">
+          <div>
+            <h2>Escalate ambiguous cases to AI</h2>
+            <p class="hint">
+              When off, the extension is fully local. When on, only uncertain
+              pages and appeals are sent to your provider.
+            </p>
+          </div>
+          <label class="switch">
+            <input id="escalation-toggle" type="checkbox" />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card" id="ai-config">
+        <label class="field">
+          <span class="label">Provider</span>
+          <select id="provider" class="input">
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="gemini">Google Gemini</option>
+            <option value="custom">Custom (OpenAI-compatible)</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span class="label">Model</span>
+          <input id="model" type="text" class="input" placeholder="gemini-3.5-flash" />
+        </label>
+
+        <label class="field" id="baseurl-field">
+          <span class="label">Base URL (custom / local endpoints)</span>
+          <input
+            id="baseurl"
+            type="text"
+            class="input"
+            placeholder="http://localhost:1234/v1"
+          />
+        </label>
+
+        <label class="field">
+          <span class="label">API key</span>
+          <input
+            id="apikey"
+            type="password"
+            class="input"
+            placeholder="Stored locally in this browser only"
+            autocomplete="off"
+          />
+        </label>
+      </section>
+
+      <section class="card privacy">
+        <h2>What gets sent, and when</h2>
+        <ul>
+          <li>Nothing leaves your device unless AI escalation is on.</li>
+          <li>
+            Even then, only ambiguous pages and appeals are sent: your intent,
+            the URL and title, a short text summary, video metadata, and your
+            appeal reason.
+          </li>
+          <li>No browsing history or profile is ever stored or sent.</li>
+          <li>Session data is ephemeral and cleared when the browser closes.</li>
+        </ul>
+      </section>
+
+      <div class="actions">
+        <button id="save-btn" class="btn btn-primary">Save settings</button>
+        <button id="clear-btn" class="btn btn-ghost">Clear all data &amp; keys</button>
+      </div>
+      <p id="status" class="status" hidden></p>
+    </div>
+
+    <script type="module" src="options.js"></script>
+  </body>
+</html>
