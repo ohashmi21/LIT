@@ -1,40 +1,42 @@
 # AI Focus — Project Overview (for humans and AI agents)
 
-This document is the single source of truth for understanding the app and its
-architecture so that changes can be made surgically, without reading the entire
-codebase. If you change behavior, update the relevant "Where to change things"
-entry below.
+This document is the single source of truth for understanding the app so changes
+can be made surgically. Prefer reading this over scanning the whole tree. If you
+change behavior, update the matching section below (especially "Where to change
+things").
 
-> The implementation lives entirely under [`extension/`](extension/). There is
-> no backend. All application code is TypeScript, bundled with esbuild.
+> All implementation lives under [`extension/`](extension/). There is **no
+> backend**. Application code is TypeScript, bundled with esbuild. Load
+> `extension/dist` as an unpacked Chrome extension.
 
 ---
 
 ## 1. What the app is
 
-AI Focus is a **privacy-preserving Chrome MV3 extension** that helps a user stay
-on task. The user declares an **intent** (e.g. "study kafka for backend
+**AI Focus** is a privacy-preserving **Chrome MV3** extension that helps a user
+stay on task. The user declares an **intent** (e.g. "study kafka for backend
 interviews") and a **duration**. While the session is active, the extension
-evaluates each page the user visits and either allows it, allows it as
-tangential learning, or blocks it and offers a way back to the last productive
-tab.
+evaluates each page and either:
 
-Core principles:
+- **allows** it (on task),
+- **allows it as tangential** (goal-adjacent),
+- **blocks** it and offers a way back to the last productive tab, or
+- shows a **soft interstitial** when confidence is low (`uncertain`).
 
-- **Local-first.** Almost every decision is made on-device using deterministic
-  rules and a lightweight keyword/topic classifier. No network calls by default.
-- **Optional AI escalation.** Only ambiguous/low-confidence cases (and appeals)
-  may call a remote model, and only if the user enabled it and supplied their
-  own API key. The browser talks directly to the provider.
-- **No profiling.** State is ephemeral (cleared when the browser closes). No
-  browsing history is persisted, and nothing is sent to any first-party server.
+### Core principles
+
+| Principle | What it means in code |
+| --- | --- |
+| **Local-first** | Almost every decision uses deterministic rules + keyword/topic scoring. No network by default (`escalationEnabled: false`). |
+| **Optional AI escalation** | Only ambiguous/low-confidence cases (and appeals) may call a remote model, and only if the user enabled it and supplied their own API key. The browser talks directly to the provider. |
+| **No profiling / no first-party server** | Browsing state is ephemeral (`chrome.storage.session`, cleared when the browser closes). Never use `chrome.storage.sync`. |
+| **Bounded extraction** | Content script captures visible text only, with hard caps. Sensitive domains skip body text and remote calls. |
 
 ---
 
 ## 2. Decision pipeline (the heart of the app)
 
-This is the flow you will touch most often. It is orchestrated by the service
-worker and implemented across `focus/` and `ai/`.
+Orchestrated by the service worker; implemented across `focus/` and `ai/`.
 
 ```mermaid
 flowchart TD
@@ -48,16 +50,25 @@ flowchart TD
   handle --> evaluate[evaluateFocus]
   evaluate --> rules[evaluateRules]
   rules -->|confident| apply
-  rules -->|null or weak| classify[classifyLocally]
-  classify -->|uncertain or low confidence and AI enabled| remote[callModel]
-  classify -->|otherwise| apply
+  rules -->|null or weak| local{Session has expansion terms?}
+  local -->|yes| terms[classifyWithTerms / semanticRelevance]
+  local -->|no| kw[classifyLocally]
+  terms --> escalate{Appeal or shouldEscalate?}
+  kw --> escalate
+  escalate -->|yes and AI configured and not sensitive| remote[callModel]
+  escalate -->|no| apply
   remote --> apply
-  apply -->|allow or tangential| productive[Update lastFocusedTab and cache]
-  apply -->|block or uncertain| redirect[Redirect tab to block page]
+  apply -->|allow| productive[Reset adjacent + mark lastFocusedTab + cache]
+  apply -->|tangential| adj[Record adjacent page]
+  adj -->|streak >= 3| rabbit[Redirect rabbit-hole interstitial]
+  adj -->|under limit| stay[Stay on page]
+  apply -->|block or uncertain| redirect[Redirect to block page]
 ```
 
-Verdict shape (identical for local and remote), defined in
-[`extension/src/core/types.ts`](extension/src/core/types.ts):
+### Verdict shape
+
+Defined in [`extension/src/core/types.ts`](extension/src/core/types.ts). Identical
+for local and remote sources:
 
 ```json
 {
@@ -69,23 +80,25 @@ Verdict shape (identical for local and remote), defined in
 }
 ```
 
-- `allow` (**ON TASK**) keeps the user on the page and marks it the last
-  productive tab.
-- `tangential` (**GOAL ADJACENT**) keeps the user on the page but does NOT become
-  the last on-task tab. Distinct adjacent pages accumulate in
-  `SessionState.adjacentPages`; once `ADJACENT_STREAK_LIMIT` (3) distinct pages
-  pile up without an on-task page, the user is redirected to the **rabbit-hole**
-  interstitial (block page with `mode=rabbithole`) offering Continue / Edit goal
-  / Back to last on-task page.
-- `block` (**NOT ON TASK**) redirects to the block page, where the user can
-  appeal (argue with the model).
-- `uncertain` becomes a **soft** interstitial (block page with "Continue
-  anyway"), never a hard block.
-- `source` is internal metadata so the UI can disclose whether a remote call was
-  used.
-- The optional remote model (Gemini by default) is prompted to classify pages as
-  ON TASK / GOAL ADJACENT / NOT ON TASK (mapping to `allow`/`tangential`/`block`,
-  with `uncertain` reserved for genuine ambiguity).
+| Verdict | UX meaning | Side effects |
+| --- | --- | --- |
+| `allow` | **ON TASK** | Stay; becomes `lastFocusedTab`; resets adjacent streak; cached |
+| `tangential` | **GOAL ADJACENT** | Stay; does **not** become last on-task tab; accumulates in `adjacentPages` |
+| `block` | **NOT ON TASK** | Hard redirect to block page; appeal available |
+| `uncertain` | Ambiguous | Soft interstitial (`soft=1`, "Continue anyway"); **not cached** |
+
+### `evaluateFocus` order
+
+[`extension/src/focus/focusEvaluator.ts`](extension/src/focus/focusEvaluator.ts):
+
+1. **`evaluateRules`** — skipped on appeal. Instant domain/search decisions.
+2. **Local classify** — if session has `primaryTerms` / `adjacentTerms`, use
+   **`classifyWithTerms`** (semantic whitelist). Else **`classifyLocally`**
+   (keyword overlap).
+3. **Remote** — if appeal or `shouldEscalate(local)`, AI configured, and host is
+   not sensitive → **`callModel`**. Failures return `null`; keep local verdict.
+4. **Appeal fallback** — if still not allowed but page shares a goal/primary
+   token and has no negative matches → synthetic `tangential` (confidence 0.55).
 
 ---
 
@@ -94,37 +107,39 @@ Verdict shape (identical for local and remote), defined in
 ```
 extension/
   manifest.json            MV3 manifest (permissions, entry points)
-  build.mjs                esbuild build (ESM for SW/UI, IIFE for content script)
-  package.json             scripts + dev deps (esbuild, vitest, typescript, types)
-  tsconfig.json            strict TS config
+  build.mjs                esbuild (ESM for SW/UI, IIFE for content script)
+  package.json             scripts + dev deps (esbuild, vitest, typescript)
+  tsconfig.json            strict TS
   src/
-    core/                  Pure, chrome-free logic (safe to unit test)
-      types.ts             Shared types, defaults, thresholds, constants
+    core/                  Pure, chrome-free logic (unit-testable)
+      types.ts             Types, defaults, thresholds, constants
       messages.ts          RuntimeMessage union + response types
-      url.ts               hostname/normalize/isSystemUrl/extractSearchQuery
-      text.ts              tokenize/keywords/overlapScore/clampText + STOP_WORDS
-      session.ts           Pure session-state transforms (start/stop/cache/tab)
+      url.ts               hostname / normalize / isSystemUrl / search query
+      text.ts              tokenize / keywords / overlapScore / STOP_WORDS
+      session.ts           Pure session transforms (start/stop/cache/adjacent)
       storage.ts           chrome.storage wrappers (session + local)
     focus/
       localRules.ts        Deterministic instant decisions (domains, search)
       localClassifier.ts   Keyword/topic-overlap classifier + SEMANTIC_GROUPS
-      focusEvaluator.ts    Orchestrates rules -> classifier -> escalation
+      goalExpansion.ts     Goal → primary/adjacent/negative terms + domains
+      semanticRelevance.ts Four-band scorer (aligned → distraction) → verdict
+      focusEvaluator.ts    Orchestrates rules → local → escalation → appeal
     ai/
-      modelAdapter.ts      Optional remote providers + prompt + response parsing
+      modelAdapter.ts      Optional remote providers + prompt + parsing
     content/
-      pageExtractor.ts     Content script: bounded, visible-text extraction
+      pageExtractor.ts     Bounded, visible-text PageContext extraction
     background/
-      serviceWorker.ts     Orchestration hub: tabs, nav, messages, blocking
+      serviceWorker.ts     Hub: tabs, nav, messages, blocking, rabbit-hole
     ui/
       popup/               Start/stop session, timer, mode badge
-      options/             AI + privacy settings
-      blockPage/           Block/interstitial: return, stop, continue, appeal
-  test/                    Vitest unit tests mirroring src/ structure
-  dist/                    Build output (load this as an unpacked extension)
+      options/             AI + privacy settings, clear all
+      blockPage/           Block / soft / rabbit-hole interstitial
+  test/                    Vitest tests mirroring src/ structure
+  dist/                    Build output (load as unpacked extension)
 ```
 
-**Layering rule:** `core/` and `focus/` and the parsing/prompt parts of `ai/`
-must stay free of `chrome.*` so they remain unit-testable. Anything touching
+**Layering rule:** `core/`, `focus/`, and the parsing/prompt parts of `ai/` must
+stay free of `chrome.*` so they remain unit-testable. Anything touching
 `chrome.*` belongs in `serviceWorker.ts`, `storage.ts`, the content script, or
 UI scripts.
 
@@ -132,186 +147,235 @@ UI scripts.
 
 ## 4. Runtime components
 
-### Service worker — [`background/serviceWorker.ts`](extension/src/background/serviceWorker.ts)
+### Service worker — `background/serviceWorker.ts`
+
 - Listens to `webNavigation.onCommitted`, `tabs.onActivated`, `tabs.onUpdated`
-  to run `precheckTab` (URL/title only, fast path).
-- Handles all `chrome.runtime` messages (see contracts below).
-- `handlePageContext` runs the full `evaluateFocus` with extracted content.
-- `applyVerdict` either marks the tab productive (updates `lastFocusedTab` +
-  verdict cache) or redirects to the block page.
-- Manages session lifecycle and an `alarms`-based tick that ends expired
-  sessions.
-- On `START_SESSION`, it prechecks the active tab AND requests a fresh
-  `EXTRACT_PAGE_CONTEXT` snapshot so the current page is evaluated immediately.
+  → `precheckTab` (URL/title fast path).
+- Handles all `chrome.runtime` messages (see §5).
+- `handlePageContext` → full `evaluateFocus` with extracted content.
+- `applyVerdict` → productive mark, adjacent streak / rabbit-hole, or block redirect.
+- Session lifecycle + `alarms` tick (`focus-tick`, every 1 min) ends expired sessions.
+- On `START_SESSION`: expand goal, merge whitelist into `adjacentTerms`, precheck
+  active tab, and request a fresh `EXTRACT_PAGE_CONTEXT`.
 
-### Content script — [`content/pageExtractor.ts`](extension/src/content/pageExtractor.ts)
+### Content script — `content/pageExtractor.ts`
+
 - Runs at `document_idle` on all URLs.
-- Builds a **bounded, visible-text-only** `PageContext` (title, headings,
-  summary via a `TreeWalker` that skips scripts/forms/nav/footer/hidden nodes,
-  canonical URL, search query, and lightweight video metadata).
-- Sends `PAGE_CONTEXT` on load and on SPA URL changes; also answers
-  `EXTRACT_PAGE_CONTEXT` on demand.
+- Builds bounded, visible-text-only `PageContext` (title, headings, summary via
+  `TreeWalker` skipping scripts/forms/nav/footer/hidden nodes, canonical URL,
+  search query, lightweight video metadata).
+- Sends `PAGE_CONTEXT` on load and SPA URL changes; answers `EXTRACT_PAGE_CONTEXT`.
 
-### UI pages — [`ui/`](extension/src/ui/)
-- `popup`: declare intent + duration, start/stop, live timer, local-only vs
-  AI-escalation badge.
-- `options`: toggle escalation, choose provider/model/base URL, enter API key,
-  clear all data/keys, privacy explainer.
-- `blockPage`: shows reason + source, and actions RETURN_TO_LAST_TAB,
-  STOP_SESSION, FORCE_ALLOW (soft only), APPEAL.
+### UI — `ui/`
+
+| Page | Job |
+| --- | --- |
+| `popup` | Intent + duration, start/stop, live timer, local-only vs AI badge |
+| `options` | Toggle escalation, provider/model/base URL, API key, clear all, privacy copy |
+| `blockPage` | Reason + source; RETURN / STOP / FORCE_ALLOW (soft) / APPEAL / EDIT_GOAL (rabbit-hole) |
 
 ---
 
-## 5. Message contracts — [`core/messages.ts`](extension/src/core/messages.ts)
+## 5. Message contracts — `core/messages.ts`
 
 All cross-context communication uses `chrome.runtime` messaging with the
-`RuntimeMessage` union. Keep this union and the service worker's `switch` in
-sync when adding a message.
+`RuntimeMessage` union. Keep this union and the service worker `switch` in sync.
 
 | Message | From → To | Purpose |
 | --- | --- | --- |
-| `PAGE_CONTEXT` | content → SW | Deliver extracted context for evaluation |
-| `EXTRACT_PAGE_CONTEXT` | SW → content | Request a fresh snapshot (returns `PageContextResponse`) |
-| `START_SESSION` / `STOP_SESSION` | popup → SW | Session lifecycle |
-| `GET_STATE` | popup → SW | Returns `StateResponse` (state + timeRemainingMs) |
+| `PAGE_CONTEXT` | content → SW | Deliver extracted context |
+| `EXTRACT_PAGE_CONTEXT` | SW → content | Fresh snapshot (`PageContextResponse`) |
+| `START_SESSION` | popup → SW | `intent`, `durationMinutes` |
+| `STOP_SESSION` | popup/block → SW | End session |
+| `GET_STATE` | popup → SW | `StateResponse` (state + `timeRemainingMs`) |
 | `GET_SETTINGS` / `SAVE_SETTINGS` | options/popup → SW | AI settings |
-| `CLEAR_ALL` | options → SW | Wipe state + settings + keys |
-| `RETURN_TO_LAST_TAB` | block → SW | Go back to last productive tab |
-| `FORCE_ALLOW` | block → SW | Override a soft interstitial (records allow) |
-| `APPEAL` | block → SW | Re-evaluate with a user reason (`AppealResponse`) |
+| `CLEAR_ALL` | options → SW | Wipe state + settings + keys + whitelist |
+| `RETURN_TO_LAST_TAB` | block → SW | Navigate to last productive tab |
+| `FORCE_ALLOW` | block → SW | Override soft interstitial; records allow; resets adjacent |
+| `EDIT_GOAL` | block (rabbit-hole) → SW | Mid-session goal change; keeps timer; clears cache/adjacent |
+| `APPEAL` | block → SW | Re-evaluate with user reason (`AppealResponse`) |
 
 ---
 
-## 6. State & storage — [`core/session.ts`](extension/src/core/session.ts), [`core/storage.ts`](extension/src/core/storage.ts)
+## 6. State & storage
 
-- `SessionState` = `{ session, lastFocusedTab, verdictCache }`.
-- Session state and blocked-page contexts live in **`chrome.storage.session`**
-  (ephemeral, survives SW restarts, cleared on browser close).
-- AI settings (including the optional API key) live in **`chrome.storage.local`**
-  so they persist. **Never** use `chrome.storage.sync`.
-- `verdictCache` is bounded (`MAX_VERDICT_CACHE`) and keyed by normalized URL.
-  `uncertain` verdicts are intentionally not cached so they can be re-resolved.
+### `SessionState` (`chrome.storage.session` key `focusState`)
 
----
-
-## 7. Optional AI escalation — [`ai/modelAdapter.ts`](extension/src/ai/modelAdapter.ts)
-
-- Providers: `openai`, `anthropic`, `gemini`, and `custom` (OpenAI-compatible,
-  including local endpoints via base URL).
-- `isEscalationConfigured` gates all remote calls (needs `escalationEnabled` +
-  non-empty `apiKey`).
-- `shouldEscalate` decides when a local verdict is weak enough to escalate
-  (`uncertain` OR `confidence < ESCALATION_CONFIDENCE_THRESHOLD`).
-- `callModel` never throws and returns `null` on any failure; callers then fall
-  back to the local verdict / soft interstitial.
-- `parseModelVerdict` tolerates prose/code-fenced JSON and validates the shape.
-- `buildPrompt` sends the **minimum** context: intent, minutes left, URL, title,
-  search query, headings, short summary, video metadata, and appeal reason.
-- **Gemini uses the current Interactions API** (`POST /v1beta/interactions`,
-  `Api-Revision` header, `x-goog-api-key`), not the legacy `generateContent`
-  endpoint. It requests **structured output** (`response_format` with the
-  `VERDICT_SCHEMA` enum) so the JSON verdict is schema-valid, and sends
-  `store: false` so page content is **not retained** on Google's servers
-  (privacy). Response text is read from the trailing `model_output` step via
-  `extractInteractionText`. Default model: `gemini-3.5-flash`. OpenAI/Anthropic/
-  custom still use their chat-completions/messages endpoints.
-
----
-
-## 8. Build, test, and dev workflow
-
-Run all commands from `extension/` (or use `--prefix "extension"`).
-
-```bash
-npm install          # install dev deps
-npm run build        # bundle to dist/ (load dist/ as an unpacked extension)
-npm run watch        # rebuild on change
-npm run typecheck    # tsc --noEmit (strict)
-npm test             # vitest run (unit tests in test/)
+```ts
+{
+  session: FocusSession | null,      // intent, endsAt, mode, expansion terms…
+  lastFocusedTab: LastFocusedTab | null,
+  verdictCache: Record<string, VerdictRecord>,  // max MAX_VERDICT_CACHE
+  adjacentPages: string[],           // distinct tangential URLs since last allow
+}
 ```
 
-Load in Chrome: `chrome://extensions` → enable Developer mode → "Load unpacked"
-→ select `extension/dist`. After code changes, run `npm run build` and reload the
-extension.
+| Key | Store | Contents |
+| --- | --- | --- |
+| `focusState` | **session** | Full `SessionState` (ephemeral) |
+| `blockedContexts` | **session** | URL → `PageContext` for appeals (max 10) |
+| `aiSettings` | **local** | Provider, model, API key, escalation flag |
+| `adjacentWhitelist` | **local** | Terms taught via "This is related" (max 100) |
 
-**Definition of done for any change:** `npm run typecheck`, `npm test`, and
-`npm run build` all pass, and lints are clean.
+- `uncertain` verdicts are **not** cached so they can be re-resolved.
+- **Never** use `chrome.storage.sync`.
+
+### Soft vs hard (two concepts — do not confuse)
+
+1. **`SessionMode` on `FocusSession`** (`"soft" | "hard"`): in
+   `semanticRelevance`, a `distraction` becomes `block` (hard) or `uncertain`
+   (soft). Default is `"hard"`. **Today the popup does not pass `mode` on
+   `START_SESSION`, so runtime sessions are always hard** unless state is
+   written another way.
+2. **Block-page soft interstitial** (`?soft=1`): used for `uncertain` verdicts
+   and rabbit-hole; shows "Continue anyway" → `FORCE_ALLOW`.
 
 ---
 
-## 9. Where to change things (cookbook)
+## 7. Goal expansion & semantic whitelist
+
+On `START_SESSION` / `EDIT_GOAL`:
+
+1. [`expandGoal`](extension/src/focus/goalExpansion.ts) builds `primaryTerms`,
+   `adjacentTerms`, `allowedDomains`, `riskyDomains`, `negativeTerms`.
+2. Persistent `adjacentWhitelist` is merged into **`adjacentTerms`**.
+3. Terms are stored on the session; the evaluator prefers term scoring when
+   present, else falls back to the keyword classifier.
+
+### Scoring bands (`semanticRelevance.ts`)
+
+| Score | Class | Typical verdict |
+| --- | --- | --- |
+| ≥ 4 | `aligned` | `allow` |
+| ≥ 2 | `useful_tangent` | `tangential` |
+| ≥ 0.5 | `risky_tangent` | `uncertain` |
+| else | `distraction` | `block` (hard) / `uncertain` (soft) |
+
+Weights (approx.): primary `+3`, adjacent `+1.5`, allowed domain `+2`, risky
+domain `-1`, negative term `-3`.
+
+### Rabbit-hole drift
+
+- After `ADJACENT_STREAK_LIMIT` (**3**) distinct tangential pages without an
+  `allow`, redirect to block page with `mode=rabbithole`.
+- UI: Continue / Edit goal / Back to last on-task. **No appeal section.**
+- Helpers: `recordAdjacentPage` / `adjacentPageCount` / `resetAdjacentPages` in
+  `core/session.ts`.
+
+### Appeal teaching
+
+1. User argues "This is related" → `APPEAL`.
+2. Rules skipped; full re-eval with `appealReason`.
+3. If granted (`allow` or `tangential`):
+   - `extractLearnedTerms` → up to 3 new tokens
+   - **`addPrimaryTerm`** on the **current** session
+   - **`addToWhitelist`** → future sessions load those terms as **adjacent**
+
+---
+
+## 8. Optional AI escalation — `ai/modelAdapter.ts`
+
+| Provider | How |
+| --- | --- |
+| `gemini` (default) | Interactions API: `POST /v1beta/interactions`, `x-goog-api-key`, `Api-Revision`, structured `response_format`, `store: false` |
+| `openai` / `custom` | Chat completions (`custom` uses `baseUrl`) |
+| `anthropic` | `/v1/messages` + browser-access header |
+
+- Default model: `gemini-3.5-flash`.
+- Gates: `isEscalationConfigured`, `shouldEscalate` (`uncertain` OR
+  `confidence < ESCALATION_CONFIDENCE_THRESHOLD` which is **0.6**).
+- `callModel` never throws; 12s abort; returns `null` on failure.
+- Prompt sends minimum context: intent, minutes left, URL, title, search query,
+  headings, short summary, video metadata, appeal reason.
+
+---
+
+## 9. Important constants
+
+| Constant | Value | Where |
+| --- | --- | --- |
+| `ESCALATION_CONFIDENCE_THRESHOLD` | `0.6` | `core/types.ts` |
+| `MAX_VERDICT_CACHE` | `100` | `core/types.ts` |
+| `ADJACENT_STREAK_LIMIT` | `3` | `core/types.ts` |
+| `MAX_ADJACENT_PAGES` | `25` | `core/types.ts` |
+| Classifier bands | allow ≥0.5 / tangential ≥0.3 / uncertain ≥0.15 | `localClassifier.ts` |
+| Semantic bands | aligned ≥4 / useful ≥2 / risky ≥0.5 | `semanticRelevance.ts` |
+| Blocked context cap | 10 | `storage.ts` |
+| Whitelist cap | 100 | `storage.ts` |
+| Model timeout | 12s | `modelAdapter.ts` |
+
+---
+
+## 10. Build, test, and definition of done
+
+Run from `extension/` (or `npm --prefix extension …`):
+
+```bash
+npm install
+npm run build        # → dist/ (load unpacked)
+npm run watch
+npm run typecheck    # tsc --noEmit
+npm test             # vitest run
+```
+
+Chrome: `chrome://extensions` → Developer mode → Load unpacked →
+`extension/dist`. After code changes: rebuild + reload the extension.
+
+**Definition of done:** `npm run typecheck`, `npm test`, and `npm run build`
+all pass; lints clean; update this overview if behavior or contracts changed.
+
+---
+
+## 11. Where to change things (cookbook)
 
 Make the smallest change in the lowest-appropriate layer, then add/adjust a test.
 
-- **Block or allow a specific domain outright** → edit `DISTRACTING_DOMAINS` /
-  `PRODUCTIVE_DOMAINS` in [`focus/localRules.ts`](extension/src/focus/localRules.ts).
-- **Treat a homepage as a search launchpad** → `SEARCH_SURFACE_DOMAINS` /
-  `isSearchLandingPage` in `focus/localRules.ts`.
-- **Improve topical recall (e.g. add a subject vocabulary)** → add a group to
-  `SEMANTIC_GROUPS` in
-  [`focus/localClassifier.ts`](extension/src/focus/localClassifier.ts).
-- **Goal expansion / semantic whitelist** → the goal-to-terms mapping lives in
-  `TOPICS`/`GLOBAL_*` in
-  [`focus/goalExpansion.ts`](extension/src/focus/goalExpansion.ts). The relevance
-  scoring, four-band classification (`aligned`/`useful_tangent`/`risky_tangent`/
-  `distraction`), verdict mapping, and sensitive-domain list live in
-  [`focus/semanticRelevance.ts`](extension/src/focus/semanticRelevance.ts). Terms
-  are generated on `START_SESSION` and stored on the session (`primaryTerms`,
-  `adjacentTerms`, `allowedDomains`, `riskyDomains`, `negativeTerms`, `mode`).
-  The evaluator uses term scoring whenever the session has expansion terms and
-  falls back to the keyword classifier otherwise. The "This is related" appeal
-  teaches a term into the session and a persistent `adjacentWhitelist`.
-- **Tune allow/tangential/block/uncertain sensitivity** → thresholds
-  `ALLOW_MIN`, `TANGENTIAL_MIN`, `UNCERTAIN_MIN` and the scoring in
-  `alignmentScore` (`focus/localClassifier.ts`).
-- **Change when AI is called** → `shouldEscalate` /
-  `ESCALATION_CONFIDENCE_THRESHOLD` (`ai/modelAdapter.ts`, `core/types.ts`).
-- **Add a model provider** → extend `ModelProvider` (`core/types.ts`) and
-  `buildProviderRequest` (`ai/modelAdapter.ts`), and the provider `<select>` in
-  `ui/options/options.html`.
-- **Change what is extracted / tighten privacy** → `buildContext` and helpers in
-  [`content/pageExtractor.ts`](extension/src/content/pageExtractor.ts) and the
-  prompt in `buildPrompt` (`ai/modelAdapter.ts`).
-- **Change blocking/return/appeal UX** → `ui/blockPage/*` plus the corresponding
-  handlers in `serviceWorker.ts`.
-- **Tune the "rabbit hole" drift nudge** → `ADJACENT_STREAK_LIMIT` /
-  `MAX_ADJACENT_PAGES` in `core/types.ts`; the streak transforms
-  (`recordAdjacentPage`/`adjacentPageCount`/`resetAdjacentPages`) in
-  `core/session.ts`; the `tangential` branch of `applyVerdict` and
-  `redirectToRabbitHole` in `serviceWorker.ts`; the `mode=rabbithole` rendering
-  in `ui/blockPage/*`.
-- **Change the mid-session goal edit** → `updateSessionGoal` in `core/session.ts`
-  and `handleEditGoal` (`EDIT_GOAL` message) in `serviceWorker.ts`.
-- **Add a new message** → update `RuntimeMessage` (+ response type) in
-  `core/messages.ts` and the `switch` in `serviceWorker.ts`.
-- **Change session timing / caching** → pure helpers in `core/session.ts`.
+| Goal | Where |
+| --- | --- |
+| Block/allow a domain outright | `DISTRACTING_DOMAINS` / `PRODUCTIVE_DOMAINS` in `focus/localRules.ts` |
+| Treat homepage as search launchpad | `SEARCH_SURFACE_DOMAINS` / `isSearchLandingPage` in `localRules.ts` |
+| Improve topical recall | `SEMANTIC_GROUPS` in `focus/localClassifier.ts` |
+| Goal → vocabulary mapping | `TOPICS` / `GLOBAL_*` in `focus/goalExpansion.ts` |
+| Relevance scoring / bands / sensitive domains | `focus/semanticRelevance.ts` |
+| Keyword allow/tangential/uncertain sensitivity | `ALLOW_MIN` / `TANGENTIAL_MIN` / `UNCERTAIN_MIN` + `alignmentScore` in `localClassifier.ts` |
+| When AI is called | `shouldEscalate` / `ESCALATION_CONFIDENCE_THRESHOLD` |
+| Add a model provider | `ModelProvider` in `types.ts`, `buildProviderRequest` in `modelAdapter.ts`, provider `<select>` in `ui/options/options.html` |
+| What is extracted / privacy | `buildContext` in `pageExtractor.ts`, `buildPrompt` in `modelAdapter.ts` |
+| Block / return / appeal UX | `ui/blockPage/*` + handlers in `serviceWorker.ts` |
+| Rabbit-hole streak | `ADJACENT_STREAK_LIMIT` / session helpers / `applyVerdict` / `redirectToRabbitHole` / `mode=rabbithole` UI |
+| Mid-session goal edit | `updateSessionGoal` in `session.ts`, `handleEditGoal` / `EDIT_GOAL` in `serviceWorker.ts` |
+| New message | `RuntimeMessage` (+ response) in `messages.ts` + `switch` in `serviceWorker.ts` |
+| Session timing / caching | Pure helpers in `core/session.ts` |
 
 ---
 
-## 10. Known limitations & gotchas
+## 12. Known limitations & gotchas
 
-- **The "classifier" is keyword/topic overlap, not an ML model.** It has limited
-  semantic understanding. Broad vocabulary groups (e.g. a generic "backend"
-  group) can cause **false allows** on generic software/career pages. Prefer
-  making distinctive intent terms (e.g. `kafka`) carry more weight than generic
-  context terms rather than widening groups.
+- **The "classifier" is keyword/topic overlap, not an ML model.** Broad
+  vocabulary groups (e.g. generic "backend") can false-allow generic career
+  pages. Prefer distinctive intent terms over widening groups.
 - **MV3 service workers are ephemeral.** Never keep long-lived in-memory state;
   always read/write via `storage.ts`.
-- **Content scripts cannot be ES modules.** The build emits the content script as
-  IIFE; keep imports bundler-friendly.
-- **Remote calls may hit provider CORS/browser restrictions** depending on
-  provider; the custom/local base URL path exists for this reason.
-- **Sensitive pages:** extraction is bounded and visible-text only, but be
-  conservative when expanding what is captured or sent.
+- **Content scripts cannot be ES modules.** Build emits IIFE; keep imports
+  bundler-friendly.
+- **Remote calls may hit provider CORS** depending on provider; `custom` /
+  local base URL exists for that.
+- **Sensitive pages:** extraction is bounded; stay conservative when expanding
+  what is captured or sent.
+- **Tangential pages never become `lastFocusedTab`.** Only `allow` does.
+- **Appeal teaching split:** granted terms become **primary** for the rest of
+  the current session, but whitelist reloads as **adjacent** next session.
+- **`SessionMode` soft is not wired in the popup yet** — sessions start hard.
 - **Do not edit** `.cursor/plans/*.plan.md` as part of feature work.
 
 ---
 
-## 11. Conventions
+## 13. Conventions for agents
 
-- Strict TypeScript; keep `core/`, `focus/`, and AI parsing/prompt logic
+- Strict TypeScript; keep `core/`, `focus/`, and AI parse/prompt logic
   `chrome`-free.
-- Add a Vitest test under `test/` mirroring the `src/` path for any logic change
-  in rules, classifier, parsing, or session state.
+- Add a Vitest test under `test/` mirroring the `src/` path for any logic
+  change in rules, classifier, semantic scoring, parsing, or session state.
 - Keep verdict `reason` strings short and user-facing (they appear in the UI).
-- Comments should explain intent/trade-offs, not narrate the code.
+- Comments explain intent/trade-offs, not narration.
+- After behavior or contract changes, update **this file**.
